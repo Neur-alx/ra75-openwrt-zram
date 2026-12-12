@@ -1,0 +1,143 @@
+name: Build OpenWrt 25.12.6 for Xiaomi RA75 (ZRAM + Kernel Swap)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3-setuptools \
+            rsync swig unzip zlib1g-dev file wget curl \
+            zstd libelf-dev time xsltproc
+
+      - name: Clone OpenWrt v25.12.6 and update feeds
+        run: |
+          git clone --branch v25.12.6 --depth 1 https://github.com/openwrt/openwrt.git openwrt
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a >/dev/null
+
+      - name: Apply seed.config and run defconfig
+        run: |
+          cp seed.config openwrt/.config
+          cd openwrt
+          make defconfig
+
+      - name: Gate check required and forbidden .config symbols
+        run: |
+          cd openwrt
+          missing=0
+          required=(
+            "CONFIG_TARGET_ramips=y"
+            "CONFIG_TARGET_ramips_mt76x8=y"
+            "CONFIG_TARGET_ramips_mt76x8_DEVICE_xiaomi_mi-ra75=y"
+            "CONFIG_KERNEL_SWAP=y"
+            "CONFIG_DROPBEAR_ED25519=y"
+            "CONFIG_PACKAGE_zram-swap=y"
+            "CONFIG_PACKAGE_kmod-zram=y"
+            "CONFIG_PACKAGE_kmod-lib-lz4=y"
+            "CONFIG_PACKAGE_travelmate=y"
+            "CONFIG_PACKAGE_luci-app-travelmate=y"
+            "CONFIG_PACKAGE_luci=y"
+            "CONFIG_PACKAGE_luci-ssl=y"
+            "CONFIG_PACKAGE_kmod-mt76-core=y"
+            "CONFIG_PACKAGE_kmod-mt7603=y"
+            "CONFIG_PACKAGE_kmod-mt76x02-common=y"
+            "CONFIG_PACKAGE_kmod-mt76x2=y"
+            "CONFIG_PACKAGE_kmod-mt76x2-common=y"
+            "CONFIG_PACKAGE_wpad-basic-mbedtls=y"
+            "CONFIG_PACKAGE_curl=y"
+            "CONFIG_PACKAGE_ca-bundle=y"
+            "CONFIG_PACKAGE_ca-certificates=y"
+          )
+          for sym in "${required[@]}"; do
+            if ! grep -qx "$sym" .config; then
+              echo "::error::Missing required config symbol: $sym"
+              missing=1
+            fi
+          done
+
+          forbidden=(
+            "CONFIG_KERNEL_CGROUPS=y"
+            "CONFIG_PROCD_ZRAM_TMPFS=y"
+          )
+          for sym in "${forbidden[@]}"; do
+            if grep -qx "$sym" .config; then
+              echo "::error::Forbidden config symbol enabled: $sym"
+              missing=1
+            fi
+          done
+
+          echo "=== Key .config selections ==="
+          grep -E '^(CONFIG_TARGET_ramips_mt76x8_DEVICE_xiaomi_mi-ra75|CONFIG_KERNEL_SWAP|CONFIG_DROPBEAR_ED25519|CONFIG_PACKAGE_zram-swap|CONFIG_PACKAGE_kmod-zram|CONFIG_PACKAGE_kmod-lib-lz4|CONFIG_PACKAGE_travelmate|CONFIG_PACKAGE_luci=|CONFIG_PACKAGE_luci-ssl|CONFIG_PACKAGE_luci-app-travelmate|CONFIG_PACKAGE_kmod-mt76|CONFIG_PACKAGE_wpad|CONFIG_PACKAGE_ppp|CONFIG_KERNEL_CGROUPS|CONFIG_PROCD_ZRAM_TMPFS)' .config || true
+
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Download sources
+        run: |
+          cd openwrt
+          make download -j8
+
+      - name: Compile OpenWrt image
+        run: |
+          cd openwrt
+          set -o pipefail
+          if ! make -j"$(nproc)"; then
+            echo "::warning::Parallel build failed; retrying with make -j1 V=s"
+            if ! make -j1 V=s 2>&1 | tee /tmp/build-fail.log; then
+              echo "=== Last 100 lines of failed build ==="
+              tail -n 100 /tmp/build-fail.log
+              exit 1
+            fi
+          fi
+
+      - name: Collect outputs and generate kernel-swap-proof.txt
+        run: |
+          mkdir -p artifacts
+          TARGET_DIR="openwrt/bin/targets/ramips/mt76x8"
+          cp "$TARGET_DIR"/*xiaomi_mi-ra75-squashfs-sysupgrade.bin artifacts/
+          cp "$TARGET_DIR/sha256sums" artifacts/
+          cp "$TARGET_DIR/config.buildinfo" artifacts/ || true
+          cp "$TARGET_DIR"/*xiaomi_mi-ra75*.manifest artifacts/ || true
+          cp openwrt/.config artifacts/.config
+
+          KCFG=$(find openwrt/build_dir/target-*/linux-ramips_mt76x8/linux-* -maxdepth 1 -name '.config' | head -n 1)
+          echo "Kernel config path: $KCFG"
+          test -n "$KCFG" && test -f "$KCFG"
+          grep -E '^(CONFIG_SWAP|CONFIG_ZRAM|CONFIG_CRYPTO_LZ4)' "$KCFG" | tee artifacts/kernel-swap-proof.txt
+
+          echo "=== Verifying proof ==="
+          grep -qx 'CONFIG_SWAP=y' artifacts/kernel-swap-proof.txt
+          grep -qE '^CONFIG_ZRAM=(m|y)' artifacts/kernel-swap-proof.txt
+          ls -lh artifacts/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ra75-openwrt-25.12.6-zram
+          path: artifacts/
+          include-hidden-files: true
+          retention-days: 30
