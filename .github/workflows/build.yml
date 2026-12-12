@@ -38,9 +38,14 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a >/dev/null
 
-      - name: Apply seed.config and run defconfig
+      - name: Apply seed.config, custom files, and run defconfig
         run: |
           cp seed.config openwrt/.config
+          rm -rf openwrt/files
+          cp -a files openwrt/files
+          chmod +x openwrt/files/etc/uci-defaults/99-ra75-tweaks
+          sh -n openwrt/files/etc/uci-defaults/99-ra75-tweaks
+          test -x openwrt/files/etc/uci-defaults/99-ra75-tweaks
           cd openwrt
           make defconfig
 
