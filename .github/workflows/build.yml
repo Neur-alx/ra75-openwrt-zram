@@ -61,6 +61,8 @@ jobs:
             "CONFIG_DROPBEAR_ED25519=y"
             "CONFIG_PACKAGE_zram-swap=y"
             "CONFIG_PACKAGE_kmod-zram=y"
+            "CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y"
+            "CONFIG_KERNEL_ZRAM_DEF_COMP_LZ4=y"
             "CONFIG_PACKAGE_kmod-lib-lz4=y"
             "CONFIG_PACKAGE_travelmate=y"
             "CONFIG_PACKAGE_luci-app-travelmate=y"
@@ -137,6 +139,7 @@ jobs:
           echo "=== Verifying proof ==="
           grep -qx 'CONFIG_SWAP=y' artifacts/kernel-swap-proof.txt
           grep -qE '^CONFIG_ZRAM=(m|y)' artifacts/kernel-swap-proof.txt
+          grep -qx 'CONFIG_ZRAM_BACKEND_LZ4=y' artifacts/kernel-swap-proof.txt
           ls -lh artifacts/
 
       - name: Upload build artifacts
